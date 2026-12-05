@@ -99,18 +99,62 @@ jobs:
                   actual = hashlib.file_digest(stream, "sha256").hexdigest()
               require(actual == digest, f"SHA-256 mismatch: {path.name}")
 
+          def git(db, *args, into=None):
+              return subprocess.run(["git", "-C", str(db), *args], check=True,
+                                    stdout=subprocess.PIPE if into is None else into).stdout
+
+
+          def read_tree(db, tree):
+              result = {}
+              for record in git(db, "ls-tree", "-lz", tree).split(b"\0"):
+                  if not record:
+                      continue
+                  meta, path = record.split(b"\t", 1)
+                  mode, kind, oid, size = meta.split()
+                  result[path] = (mode, kind, oid.decode("ascii"), int(size) if size != b"-" else None)
+              return result
+
+
+          def append_blob(db, entry, target, maximum):
+              mode, kind, oid, length = entry
+              require(mode == b"100644" and kind == b"blob" and 0 < length <= maximum,
+                      "Invalid staging file type or length")
+              previous = target.tell()
+              git(db, "cat-file", "blob", oid, into=target)
+              require(target.tell() == previous + length, "Truncated staging object")
+
+
+          def copy_part(db, entry, target, size):
+              mode, kind, oid, length = entry
+              if kind == b"blob":
+                  require(length == size, "Wrong standalone part length")
+                  append_blob(db, entry, target, size)
+              else:
+                  require(mode == b"040000" and kind == b"tree", "Unexpected staging entry type")
+                  for name, chunk in sorted(read_tree(db, oid).items()):
+                      offset = target.tell()
+                      require(name == f"{offset:08d}".encode("ascii"), "Unexpected fragment name or offset")
+                      append_blob(db, chunk, target, size - offset)
+                  require(target.tell() == size, "Incomplete fragment set")
+
+
           def reconstruct(work):
-              ref = obj(f"{REPO_API}/git/ref/heads/codex/upload-v0.1.0")
-              commit = ref["object"]["sha"]
-              require(ref["ref"] == "refs/heads/codex/upload-v0.1.0" and ref["object"]["type"] == "commit" and re.fullmatch("[0-9a-f]{40}", commit),
-                      "Unexpected staging reference")
+              db = work / "staging.git"
+              staging = "refs/heads/codex/upload-v0.1.0"
+              subprocess.run(["git", "init", "--bare", "--quiet", str(db)], check=True)
+              git(db, "fetch", "--quiet", "--no-tags", "--depth=1", f"https://github.com/{REPO}.git", staging)
+              commit = git(db, "rev-parse", "--verify", "FETCH_HEAD^{commit}").decode("ascii").strip()
+              require(re.fullmatch("[0-9a-f]{40}", commit), "Unexpected staging commit")
+              entries = read_tree(db, commit)
+              print(f"Verifying staged files at {commit}", flush=True)
               with (work / ARCHIVE).open("wb") as archive:
                   for number, digest in enumerate(PART_HASHES):
                       name = f"sias-v010.part{number:02d}"
                       size = min(8 * 1024**2, EXPECTED[ARCHIVE][0] - archive.tell())
                       part = work / name
-                      with part.open("wb") as target:
-                          api(f"{REPO_API}/contents/{name}?ref={commit}", "-H", "Accept: application/vnd.github.raw+json", into=target)
+                      require(name.encode("ascii") in entries, f"Missing {name}")
+                      with part.open("wb", buffering=0) as target:
+                          copy_part(db, entries[name.encode("ascii")], target, size)
                       verify(part, (size, digest))
                       with part.open("rb") as source:
                           shutil.copyfileobj(source, archive)
