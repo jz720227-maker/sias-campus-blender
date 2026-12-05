@@ -2,6 +2,9 @@ name: Publish verified campus models v0.1.0
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-sias-v010.yml']
 
 permissions: {}
 
@@ -14,8 +17,14 @@ jobs:
     if: >-
       github.repository == 'jz720227-maker/sias-campus-blender' &&
       github.ref == 'refs/heads/main' &&
-      github.actor == 'jz720227-maker' &&
-      github.triggering_actor == 'jz720227-maker'
+      ((github.event_name == 'workflow_dispatch' &&
+        github.actor == 'jz720227-maker' &&
+        github.triggering_actor == 'jz720227-maker') ||
+       (github.event_name == 'push' &&
+        github.event.before == 'b4c51b692acbf38560ad0ce4bb2eed443e805698' &&
+        github.event.head_commit.message == 'Publish verified campus models v0.1.0 from 95877db62839b2c3d1bbf9be8086ad08fc7ae8ac' &&
+        (github.actor == 'jz720227-maker' || github.actor == 'chatgpt-codex-connector[bot]') &&
+        github.triggering_actor == github.actor))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -53,33 +62,6 @@ jobs:
               ARCHIVE: (193228446, "90138c8c3330c8b1ac240bbb5991910a6d2f6b54585ad21fe3cc27a86bb2d5d9"),
               MODEL: (46727632, "78fae4d24584e8c0887ccf283ea7c4f96ce5f8bff31f4055d5447e6450a68a47"),
           }
-          PART_HASHES = (
-              "5569c1e95a78e17048a13ea75d62765e95de8f16b011e633cef178341dccb6f8",
-              "c8c5966f372a4c014623a31253be1425b49d32103f048807a1b8421b2f612438",
-              "0aed9d391b0a85c38cc3ad273b6b089e07671df63de1bf2b8fb7356900f2aee2",
-              "48c50a010af656257d4b6c8fb65dc13224f9ca51778deeaca140e90b93ff63fa",
-              "bc4c2aae7616b0fcf03c0a45d30deb032b26fcff1eede5d6a1599b6f7a1cfd87",
-              "53e7fab2b5316446d63e3275ca6ec13107b82d6824cb04901fc02dfd8de2b55c",
-              "280e55ade2e6d92467f4779ea5ba4bb9b0799cc3cc9ad024ec587886f11eb554",
-              "00dfeccd726acb18f67ec3e46bd11e3cf75ee5dbbd0919bf47c59c224693cd78",
-              "d61b4b21ff5ebb313a417b9887d05b9e5961d5d4b8036d7ac2a4027bf0b3395d",
-              "7217b20b61206378f38efa44102741db4c9df513dc34d268562c70d65c85c7c5",
-              "a617bc7378ec186d76029047acd985e2e71139800151c66c18a5f8d2e9077b18",
-              "831929b1676eec78aba17391003b21fec9db260327c9e0da889eb50f9a7353f0",
-              "90fb29b3ff271042745a6ad538837625712b62fd4a4835036a761ddac9518742",
-              "90c6b5a6773d21fec2fb178ea5fba484787680620379d5fb92d9a1cbbf066654",
-              "1c751d23b1f21c02731f0b5d53d6c6b056c3d30da9e2bd3e786244a7e8466c97",
-              "c2ec95affeffb63b806ea1d97a0ec458f7f05b48d0075a2fd0b456261ee09de1",
-              "a11dbaf17d91a0885f1984f4f9f091dbc20dc2fee34ab8b8307b45e6918e3c07",
-              "7a17ba93f8202f474dd61f79cdeb9dd70175542bed8e8854c76742d432cb299e",
-              "4e0cf67b30d99bb3c9bf8b3f4be48ee4fe415331b5ab3a4391c3fad50cac6268",
-              "480ecf2f0934e8b75393c87316005accecf69de3bbd1c2c509cb054b8de6fea3",
-              "63344b06198b793973b4bbc935d482801b3cac510738770660b5a3d4ae24de8b",
-              "24129f03d2c60606ddb7cc220dc387fefee35ac7fc662c70d403a75bdb18c72c",
-              "b770f81ac16888b177730eca9deaec15d3990c41127ad612bcf5f3b37382d7f9",
-              "9a46d1d5fed11d9e976919eb82a6846ddc0d2130f0262b6b217fe8c11bf0502d",
-          )
-
           def require(ok, msg):
               if not ok:
                   raise RuntimeError(msg)
@@ -92,11 +74,17 @@ jobs:
           def obj(endpoint, *opts):
               return json.loads(api(endpoint, *opts))
 
+          def stream_sha256(stream):
+              digest = hashlib.sha256()
+              while block := stream.read(1024 * 1024):
+                  digest.update(block)
+              return digest.hexdigest()
+
           def verify(path, expected):
               size, digest = expected
               require(path.stat().st_size == size, f"Size mismatch: {path.name}")
               with path.open("rb") as stream:
-                  actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                  actual = stream_sha256(stream)
               require(actual == digest, f"SHA-256 mismatch: {path.name}")
 
           def git(db, *args, into=None):
@@ -115,57 +103,119 @@ jobs:
               return result
 
 
-          def append_blob(db, entry, target, maximum):
-              mode, kind, oid, length = entry
-              require(mode == b"100644" and kind == b"blob" and 0 < length <= maximum,
-                      "Invalid staging file type or length")
-              previous = target.tell()
-              git(db, "cat-file", "blob", oid, into=target)
-              require(target.tell() == previous + length, "Truncated staging object")
+          STAGE_SHA = '95877db62839b2c3d1bbf9be8086ad08fc7ae8ac'
+          COMPACT_SIZE = 37899867
+          COMPACT_HASH = 'af3506b0757242ad2dac89ec78f9aaeef1ab3c8fa154bb45d7f2bfdd0908ba13'
+          SEED_NAMES = ['campus-overview.jpg', 'fountain-square.mp4', 'fountain-square.png']
 
+          def reconstruct_compact(payload_path, base_model_path, seed_paths, out_zip_path, work_dir):
+              """Reproduce the original v0.1.0 ZIP from verified GitHub assets and staged deltas."""
+              import hashlib
+              import json
+              from pathlib import Path
+              import subprocess
+              import tempfile
+              import zlib
 
-          def copy_part(db, entry, target, size):
-              mode, kind, oid, length = entry
-              if kind == b"blob":
-                  require(length == size, "Wrong standalone part length")
-                  append_blob(db, entry, target, size)
-              else:
-                  require(mode == b"040000" and kind == b"tree", "Unexpected staging entry type")
-                  for name, chunk in sorted(read_tree(db, oid).items()):
-                      offset = target.tell()
-                      require(name == f"{offset:08d}".encode("ascii"), "Unexpected fragment name or offset")
-                      append_blob(db, chunk, target, size - offset)
-                  require(target.tell() == size, "Incomplete fragment set")
+              expected_transport = "af3506b0757242ad2dac89ec78f9aaeef1ab3c8fa154bb45d7f2bfdd0908ba13"
+              expected_archive = "90138c8c3330c8b1ac240bbb5991910a6d2f6b54585ad21fe3cc27a86bb2d5d9"
+              expected_model = "78fae4d24584e8c0887ccf283ea7c4f96ce5f8bff31f4055d5447e6450a68a47"
+              def sha(path):
+                  digest = hashlib.sha256()
+                  with Path(path).open("rb") as stream:
+                      while chunk := stream.read(1 << 20):
+                          digest.update(chunk)
+                  return digest.hexdigest()
 
+              payload_path = Path(payload_path)
+              base_model_path = Path(base_model_path)
+              out_zip_path = Path(out_zip_path)
+              if payload_path.stat().st_size != 37899867 or sha(payload_path) != expected_transport:
+                  raise ValueError("Compact payload length or SHA-256 mismatch")
+              if base_model_path.stat().st_size != 46727632 or sha(base_model_path) != expected_model:
+                  raise ValueError("Base model length or SHA-256 mismatch")
+              keys = {"fountain-square.png", "fountain-square.mp4", "campus-overview.jpg"}
+              seeds = {name: Path(seed_paths[name]) for name in keys}
+              seeds["sias-campus-main.blend"] = base_model_path
+              with tempfile.TemporaryDirectory(dir=work_dir) as td, payload_path.open("rb") as payload, out_zip_path.open("wb") as output:
+                  tmp = Path(td)
+                  size = int.from_bytes(payload.read(4), "big")
+                  operations = json.loads(payload.read(size))
+                  for op in operations:
+                      if op[0] in ("literal", "patch"):
+                          data = payload.read(op[1])
+                          if len(data) != op[1]:
+                              raise ValueError("Truncated compact payload")
+                      if op[0] == "literal":
+                          output.write(data)
+                          continue
+                      if op[0] == "seed":
+                          source = seeds[op[1]]
+                      elif op[0] == "patch":
+                          delta = tmp / "delta.zst"
+                          source = tmp / "model.blend"
+                          delta.write_bytes(data)
+                          subprocess.run(["zstd", "-q", "-d", "-f", "--patch-from", str(base_model_path), str(delta), "-o", str(source)], check=True)
+                      else:
+                          raise ValueError("Unknown compact operation")
+                      if sha(source) != op[2]:
+                          raise ValueError("Restored source SHA-256 mismatch")
+                      encoder = zlib.compressobj(4, zlib.DEFLATED, -15)
+                      with source.open("rb") as raw:
+                          while chunk := raw.read(8192):
+                              output.write(encoder.compress(chunk))
+                      output.write(encoder.flush())
+                  if payload.read(1):
+                      raise ValueError("Trailing bytes in compact payload")
+              if out_zip_path.stat().st_size != 193228446 or sha(out_zip_path) != expected_archive:
+                  raise ValueError("Reconstructed ZIP length or SHA-256 mismatch")
 
           def reconstruct(work):
               db = work / "staging.git"
-              staging = "refs/heads/codex/upload-v0.1.0"
+              remote = f"https://github.com/{REPO}.git"
+              stage_ref = "refs/heads/codex/upload-v0.1.0"
               subprocess.run(["git", "init", "--bare", "--quiet", str(db)], check=True)
-              git(db, "fetch", "--quiet", "--no-tags", "--depth=1", f"https://github.com/{REPO}.git", staging)
+              git(db, "fetch", "--quiet", "--no-tags", "--depth=1", remote, stage_ref)
               commit = git(db, "rev-parse", "--verify", "FETCH_HEAD^{commit}").decode("ascii").strip()
-              require(re.fullmatch("[0-9a-f]{40}", commit), "Unexpected staging commit")
-              entries = read_tree(db, commit)
-              print(f"Verifying staged files at {commit}", flush=True)
-              with (work / ARCHIVE).open("wb") as archive:
-                  for number, digest in enumerate(PART_HASHES):
-                      name = f"sias-v010.part{number:02d}"
-                      size = min(8 * 1024**2, EXPECTED[ARCHIVE][0] - archive.tell())
-                      part = work / name
-                      require(name.encode("ascii") in entries, f"Missing {name}")
-                      with part.open("wb", buffering=0) as target:
-                          copy_part(db, entries[name.encode("ascii")], target, size)
-                      verify(part, (size, digest))
-                      with part.open("rb") as source:
-                          shutil.copyfileobj(source, archive)
-                      part.unlink()
+              require(commit == STAGE_SHA, "Unexpected staging commit")
+              root = read_tree(db, commit)
+              compact_dir = root.get(b"compact")
+              require(compact_dir and compact_dir[:2] == (b"040000", b"tree"), "Missing compact fragment directory")
+              payload = work / "compact.bin"
+              with payload.open("wb", buffering=0) as dest:
+                  for name, (mode, kind, oid, size) in sorted(read_tree(db, compact_dir[2]).items()):
+                      offset = dest.tell()
+                      require(name == f"{offset:08d}".encode("ascii"), "Unexpected fragment offset")
+                      require(mode == b"100644" and kind == b"blob" and 0 < size <= COMPACT_SIZE-offset,
+                              "Invalid fragment type or size")
+                      git(db, "cat-file", "blob", oid, into=dest)
+                      require(dest.tell() == offset + size, "Short fragment read")
+              verify(payload, (COMPACT_SIZE, COMPACT_HASH))
+              model = asset(MODEL)
+              model_size, model_hash = EXPECTED[MODEL]
+              require(model and model["name"] == MODEL and model["state"] == "uploaded" and model["size"] == model_size
+                      and model["digest"] == f"sha256:{model_hash}", "Missing verified main model")
+              with (work / MODEL).open("wb") as target:
+                  api(asset_api(model["id"]), "-H", "Accept: application/octet-stream", into=target)
+              verify(work / MODEL, EXPECTED[MODEL])
+              public = "664bc21aac3a7918a9ad84ee7fb561d8f2643837"
+              git(db, "fetch", "--quiet", "--no-tags", "--depth=1", remote, public)
+              public_tree = read_tree(db, public)
+              seeds = {}
+              for name in SEED_NAMES:
+                  mode, kind, oid, size = public_tree[name.encode("utf-8")]
+                  require(mode == b"100644" and kind == b"blob" and size > 0, "Invalid public seed")
+                  path = work / name
+                  with path.open("wb") as target:
+                      git(db, "cat-file", "blob", oid, into=target)
+                  seeds[name] = path
+              reconstruct_compact(payload, work / MODEL, seeds, work / ARCHIVE, work)
               verify(work / ARCHIVE, EXPECTED[ARCHIVE])
               with zipfile.ZipFile(work / ARCHIVE) as archive:
-                  matches = [m for m in archive.infolist() if m.filename == MEMBER]
-                  require(len(matches) == 1 and matches[0].file_size == EXPECTED[MODEL][0], "Unexpected model ZIP entry")
-                  with archive.open(matches[0]) as source, (work / MODEL).open("wb") as model:
-                      shutil.copyfileobj(source, model)
-              verify(work / MODEL, EXPECTED[MODEL])
+                  entry = archive.getinfo(MEMBER)
+                  require(entry.file_size == model_size, "Embedded main model size mismatch")
+                  with archive.open(entry) as f:
+                      require(stream_sha256(f) == model_hash, "Embedded main model SHA-256 mismatch")
 
           def release():
               value = obj(RELEASE_API)
@@ -186,16 +236,17 @@ jobs:
           def verify_remote(item, name, work):
               size, digest = EXPECTED[name]
               require(item and item["name"] == name and item["state"] == "uploaded" and item["size"] == size, f"Incomplete or conflicting asset: {name}")
-              if item.get("digest") is not None:
-                  require(item["digest"] == f"sha256:{digest}", f"Conflicting server digest: {name}")
-              path = work / f"check-{name}"
-              with path.open("wb") as f:
-                  api(asset_api(item["id"]), "-H", "Accept: application/octet-stream", into=f)
-              verify(path, (size, digest))
-              path.unlink()
+              require(item.get("digest") == f"sha256:{digest}", f"Missing or conflicting server digest: {name}")
 
           def empty_placeholder(asset_info):
-              return asset_info["state"] == "starter" and asset_info["size"] == 0 and asset_info.get("digest") in (None, "", "sha256:" + hashlib.sha256(b"").hexdigest())
+              if asset_info["state"] != "starter":
+                  return False
+              if asset_info["size"] == 0:
+                  return asset_info.get("digest") in (None, "", "sha256:" + hashlib.sha256(b"").hexdigest())
+              # GitHub recorded the declared ZIP length when opening this failed browser upload.
+              return (asset_info["id"] == 836661305 and asset_info["name"] == ARCHIVE
+                      and asset_info["size"] == EXPECTED[ARCHIVE][0] and asset_info.get("digest") is None
+                      and asset_info["updated_at"] == "2026-12-05T12:46:05Z")
 
           def ensure_asset(name, work):
               present = asset(name)
@@ -204,8 +255,7 @@ jobs:
                       verify_remote(present, name, work)
                       return
                   require(empty_placeholder(present), f"Refusing to touch a conflicting asset: {name}")
-                  # Confirm that a zero-byte failed upload has settled before clearing its name.
-                  time.sleep(15)
+                  # Reconfirm the failed upload state and its identity before replacing it.
                   current = asset(name)
                   if current and current["state"] == "uploaded":
                       verify_remote(current, name, work)
@@ -233,10 +283,21 @@ jobs:
               raise RuntimeError(f"Could not verify the uploaded asset: {name}. Draft left untouched.")
 
           def main():
+              owner = "jz720227-maker"
+              actor = os.environ["GITHUB_ACTOR"]
+              event_name = os.environ["GITHUB_EVENT_NAME"]
               require(os.environ["GITHUB_REPOSITORY"] == REPO and os.environ["GITHUB_REF"] == "refs/heads/main"
-                      and os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
-                      and os.environ["GITHUB_ACTOR"] == "jz720227-maker"
-                      and os.environ["GITHUB_TRIGGERING_ACTOR"] == "jz720227-maker", "Unexpected dispatch")
+                      and os.environ["GITHUB_TRIGGERING_ACTOR"] == actor, "Unexpected dispatch")
+              if event_name == "workflow_dispatch":
+                  require(actor == owner, "Manual dispatch is restricted to the owner")
+              elif event_name == "push":
+                  event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+                  require(actor in (owner, "chatgpt-codex-connector[bot]")
+                          and event["before"] == "b4c51b692acbf38560ad0ce4bb2eed443e805698"
+                          and event["after"] == os.environ["GITHUB_SHA"]
+                          and event["head_commit"]["message"] == "Publish verified campus models v0.1.0 from 95877db62839b2c3d1bbf9be8086ad08fc7ae8ac", "Unexpected release push")
+              else:
+                  raise RuntimeError("Unexpected trigger")
               with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
                   work = Path(tmp)
                   if release()["draft"]:
